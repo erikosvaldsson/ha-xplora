@@ -13,13 +13,14 @@ variables:
 secret_detection:
   stage: secret-detection
 
-# Tests track the current Home Assistant release (requirements are unpinned),
-# but the Python minor is pinned: python:3 moves to a new minor before HA's
-# dependencies publish wheels for it, and pydantic-core then has to be built
-# from Rust source. Bump this when Home Assistant moves to the next Python.
+# Python and Home Assistant's dependencies follow the Home Assistant release that
+# pytest-homeassistant-custom-component is built for: that release's
+# .python-version gives the Python minor, and its package_constraints.txt the
+# versions it was tested with. Without the constraints, pip picks newer releases
+# of e.g. habluetooth than the test package works with.
 pytest:
   stage: test
-  image: python:3.14
+  image: python:3
   # uv resolves and installs Home Assistant's dependencies in a fraction of
   # pip's time; its cache keeps downloaded wheels between pipelines.
   variables:
@@ -32,8 +33,18 @@ pytest:
       - .uv-cache/
   script:
     - pip install --quiet uv
-    - uv pip install --system --quiet -r requirements_test.txt
-    - pytest
+    # Assign first so that a failed download fails the job
+    - METADATA=$(curl -fsSL --retry 3 https://pypi.org/pypi/pytest-homeassistant-custom-component/json)
+    - HA_VERSION=$(echo "$METADATA" | python3 -c 'import json, sys; print(next(r.split("==")[1] for r in json.load(sys.stdin)["info"]["requires_dist"] if r.startswith("homeassistant==")))')
+    - HA_SOURCE=https://raw.githubusercontent.com/home-assistant/core/$HA_VERSION
+    - HA_PYTHON=$(curl -fsSL --retry 3 "$HA_SOURCE/.python-version")
+    # Only the minor version, as uv may not offer the exact patch release
+    - HA_PYTHON=$(echo "$HA_PYTHON" | cut -d. -f1,2)
+    - echo "Home Assistant $HA_VERSION on Python $HA_PYTHON"
+    - curl -fsSL --retry 3 "$HA_SOURCE/homeassistant/package_constraints.txt" -o /tmp/ha-constraints.txt
+    - uv venv --quiet --python "$HA_PYTHON" /tmp/venv
+    - uv pip install --quiet --python /tmp/venv -r requirements_test.txt -c /tmp/ha-constraints.txt
+    - /tmp/venv/bin/python -m pytest
   after_script:
     - uv cache prune --ci
 
